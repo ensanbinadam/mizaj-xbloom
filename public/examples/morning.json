@@ -1,0 +1,61 @@
+{
+  "schema": "mizaj.recipe/v1",
+  "name": "قهوة الصباح — مثال",
+  "dose_g": 16,
+  "grind": 62,
+  "ice_g": 0,
+  "kind": "hot",
+  "dripper": "Omni",
+  "note": "مثال للتعديل والتجربة، وليس وصفة مختبرة على بنّك.",
+  "coffee": {
+    "name": "",
+    "roaster": "",
+    "origin": "",
+    "process": "washed",
+    "roast": "medium"
+  },
+  "pours": [
+    {
+      "label": "الترطيب",
+      "ml": 40,
+      "temp_c": 92,
+      "pattern": "spiral",
+      "agitation": true,
+      "pause_s": 35,
+      "rpm": 90,
+      "flow_ml_s": 3.2
+    },
+    {
+      "label": "الصبّة 2",
+      "ml": 72,
+      "temp_c": 92,
+      "pattern": "spiral",
+      "agitation": false,
+      "pause_s": 10,
+      "rpm": 90,
+      "flow_ml_s": 3.2
+    },
+    {
+      "label": "الصبّة 3",
+      "ml": 72,
+      "temp_c": 92,
+      "pattern": "spiral",
+      "agitation": false,
+      "pause_s": 10,
+      "rpm": 90,
+      "flow_ml_s": 3.2
+    },
+    {
+      "label": "الصبّة 4",
+      "ml": 72,
+      "temp_c": 91,
+      "pattern": "spiral",
+      "agitation": false,
+      "pause_s": 0,
+      "rpm": 90,
+      "flow_ml_s": 3.2
+    }
+  ],
+  "ratio": 16,
+  "water_ml": 256
+}

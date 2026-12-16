@@ -1,0 +1,234 @@
+import './style.css';
+import { generateRecipe, PROFILES, PATTERNS, totalWater, timeEstimate, syncTotals, validationErrors, allocateWater, assertRecipe } from './recipe.js';
+import { exportRecipe, parseRecipeFile } from './files.js';
+import { loadDraft, saveDraft, loadLibrary, saveLibrary } from './storage.js';
+import { createRecipeLink, recipeFromHash } from './links.js';
+
+const icons = {
+  cup: '<path d="M4 8h13v7a6.5 6.5 0 0 1-13 0V8Z"/><path d="M17 9h2a3 3 0 0 1 0 6h-2M7 3v2m4-2v2m4-2v2"/>',
+  edit: '<path d="m15 4 5 5-11 11H4v-5L15 4Zm-2 2 5 5"/>',
+  library: '<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="16" rx="1"/><path d="m17 5 4 14M5 8h1m6 0h1"/>',
+  share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m9 10 6-3M9 14l6 3"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
+  upload: '<path d="M12 16V4m-5 5 5-5 5 5M4 16v5h16v-5"/>',
+  arrow: '<path d="M20 12H4m6-6-6 6 6 6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  save: '<path d="M5 3h12l4 4v14H3V3h2Zm2 0v7h10V3M7 21v-7h10v7"/>',
+  spark: '<path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z"/>',
+  water: '<path d="M12 3S5 11 5 15a7 7 0 0 0 14 0c0-4-7-12-7-12Z"/>',
+  link: '<path d="m10 14 4-4m-7 1-2 2a4 4 0 0 0 6 6l2-2m-2-10 2-2a4 4 0 0 1 6 6l-2 2"/>',
+};
+const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] ?? icons.cup}</svg>`;
+const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = n => Number.isFinite(n) ? new Intl.NumberFormat('en', { maximumFractionDigits: 1 }).format(n) : '—';
+let recipe = loadDraft() ?? generateRecipe();
+let library = loadLibrary();
+let view = 'create';
+let selectedProfile = 'balanced';
+let activeId = null;
+let toastTimer;
+let publishBusy = false;
+let publishedLink = '';
+let publishedRecipe = '';
+
+function toast(message) {
+  const target = document.querySelector('#toast');
+  target.textContent = message; target.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => target.classList.remove('show'), 4500);
+}
+function persist() {
+  try { if (!validationErrors(recipe).length) saveDraft(recipe); } catch { toast('تعذّر الحفظ على هذا المتصفح. نزّل ملف الوصفة للاحتفاظ بها.'); }
+}
+function field(label, key, value, options = {}) {
+  const { type = 'number', min = '', max = '', step = '1', unit = '', placeholder = '', wide = false } = options;
+  return `<label class="field ${wide ? 'wide' : ''}"><span>${label}</span><span class="input-wrap"><input data-field="${key}" type="${type}" value="${esc(value)}" ${type === 'number' ? `min="${min}" max="${max}" step="${step}" inputmode="decimal" dir="ltr"` : 'dir="auto"'} placeholder="${esc(placeholder)}" />${unit ? `<small>${unit}</small>` : ''}</span></label>`;
+}
+function selectField(label, key, value, entries) {
+  return `<label class="field"><span>${label}</span><select data-field="${key}">${Object.entries(entries).map(([k, v]) => `<option value="${k}" ${value === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`;
+}
+function sectionTitle(number, title, subtitle = '') {
+  return `<div class="section-heading"><span class="step-number">${number}</span><div><h2>${title}</h2>${subtitle ? `<p>${subtitle}</p>` : ''}</div></div>`;
+}
+
+function shell() {
+  document.querySelector('#app').innerHTML = `<div class="app-shell">
+    <aside class="rail">
+      <a class="brand" href="#" data-action="create"><span class="brand-icon">${icon('cup')}</span><span>مِزاج<small>MIZAJ STUDIO</small></span></a>
+      <div class="rail-caption">مساحتك لتحضير القهوة</div>
+      <nav aria-label="التنقل الرئيسي">${[['create', 'edit', 'صمّم وصفتك'], ['library', 'library', 'مكتبتي'], ['transfer', 'share', 'الحفظ والنقل']].map(([id, image, label]) => `<button class="nav-item ${view === id ? 'active' : ''}" data-action="${id}" ${view === id ? 'aria-current="page"' : ''}>${icon(image)}<span>${label}</span>${id === 'library' ? `<small>${library.length}</small>` : ''}</button>`).join('')}</nav>
+      <div class="rail-bottom"><span class="tiny-label">مصمّم لوصفات</span><strong dir="ltr">xBloom Studio</strong><p>موقع مستقل · يعمل من متصفحك</p><span class="version">نسخة أولية 0.1</span></div>
+    </aside>
+    <main>
+      <header class="topbar"><span>${view === 'create' ? 'الوصفات / وصفة مخصّصة' : view === 'library' ? 'وصفاتك المحفوظة' : 'وصفة واحدة، على كل أجهزتك'}</span><span class="device-tag"><i></i><bdi>xBloom Studio · Twilight</bdi></span></header>
+      <div class="page-content">${view === 'create' ? composer() : view === 'library' ? libraryView() : transferView()}</div>
+      <footer class="footer">مِزاج مساحة لتجربة الوصفات. الاقتراحات نقطة بداية وتحتاج ضبطًا حسب البن ونتيجة الكوب.</footer>
+    </main></div>
+    <input id="recipe-file" type="file" accept=".json,.yaml,.yml,application/json,text/yaml" hidden />
+    <dialog id="link-dialog"><form method="dialog"><button class="close-dialog" aria-label="إغلاق">×</button><h2>رابط الوصفة</h2><p>يفتح الوصفة داخل مِزاج على الجهاز الآخر.</p><input id="recipe-link-value" readonly dir="ltr" aria-label="رابط الوصفة" /><button class="primary" value="close">تم</button></form></dialog>`;
+  if (view === 'create') updateSummary();
+}
+
+function composer() {
+  const coffee = recipe.coffee ?? {};
+  return `<section class="hero"><div><span class="eyebrow">كل كوب له مِزاج</span><h1>وصفتك، على ذوقك<span>.</span></h1><p>اختر بنّك، اضبط المقادير، وصمّم تفاصيل كل صبّة.</p></div><button class="secondary import-top" data-action="import">${icon('upload')}استيراد وصفة</button></section>
+  <div class="workspace"><div class="editor">
+    <section class="card">${sectionTitle('01', 'البن والمذاق', 'تفاصيل بنّك تساعدك على حفظ تجاربك ومقارنتها.')}
+      <div class="fields two">${field('اسم الوصفة', 'name', recipe.name, { type: 'text', placeholder: 'مثل: كوب الصباح' })}${field('اسم البن', 'coffee.name', coffee.name, { type: 'text', placeholder: 'المحصول أو اسم الكيس' })}${field('المحمصة', 'coffee.roaster', coffee.roaster, { type: 'text', placeholder: 'اختياري' })}${field('المنشأ', 'coffee.origin', coffee.origin, { type: 'text', placeholder: 'اختياري' })}${selectField('التحميص', 'coffee.roast', coffee.roast || 'medium', { light: 'فاتح', medium: 'متوسط', dark: 'غامق' })}${selectField('المعالجة', 'coffee.process', coffee.process || 'washed', { washed: 'مغسولة', natural: 'مجفّفة', honey: 'عسلية', anaerobic: 'لاهوائية', other: 'أخرى / غير معروفة' })}</div>
+      <div class="taste-label">أي كوب تفضّل؟</div><div class="taste-grid">${Object.entries(PROFILES).map(([k, p]) => `<button class="taste ${selectedProfile === k ? 'selected' : ''}" data-profile="${k}" aria-pressed="${selectedProfile === k}"><span>${p.title}</span><small>${p.hint}</small></button>`).join('')}</div>
+    </section>
+    <section class="card">${sectionTitle('02', 'المقادير والطحن', 'كمية الماء هنا هي ماء التحضير الذي يمرّ عبر البن.')}
+      <div class="kind-switch" role="group" aria-label="طريقة التقديم"><button data-kind="hot" class="${recipe.kind !== 'iced' ? 'selected' : ''}" aria-pressed="${recipe.kind !== 'iced'}">حار</button><button data-kind="iced" class="${recipe.kind === 'iced' ? 'selected' : ''}" aria-pressed="${recipe.kind === 'iced'}">على الثلج</button></div>
+      <div class="fields three">${field('وزن البن', 'dose_g', recipe.dose_g, { min: 1, max: 60, step: 0.1, unit: 'غ' })}${field('ماء التحضير', 'water_ml', recipe.water_ml, { min: recipe.pours.length, max: 4000, unit: 'مل' })}${field('النسبة · 1 إلى', 'ratio', Number(recipe.ratio.toFixed(2)), { min: 1, max: 60, step: 0.1 })}${field('درجة الطحن', 'grind', recipe.grind, { min: 0, max: 80 })}${field('سرعة المطحنة', 'rpm', recipe.pours[0].rpm, { min: 60, max: 120, step: 10, unit: 'RPM' })}${selectField('القمع', 'dripper', recipe.dripper, { Omni: 'Omni', xPod: 'xPod', Other: 'قمع آخر' })}${recipe.kind === 'iced' ? field('الثلج في وعاء التقديم', 'ice_g', recipe.ice_g, { min: 0, max: 2000, unit: 'غ' }) : ''}</div>
+      <p class="field-hint">درجة الطحن 0 تعني استخدام بن مطحون مسبقًا. المقادير الكبيرة في مساحة التصميم لا تؤكد ملاءمتها لسعة القمع.</p>
+      <div class="generate-row"><span>اقتراح أولي وفق المذاق والتحميص</span><button class="primary" data-action="generate">${icon('spark')}ولّد الصبّات</button></div>
+    </section>
+    <section class="card pour-section">${sectionTitle('03', 'تفاصيل الصبّات', 'عدّل كل خطوة، ويُحسب الإجمالي تلقائيًا.')}<div class="pour-list">${recipe.pours.map(pourCard).join('')}</div>
+      <button class="add-pour" data-action="add-pour" ${recipe.pours.length >= 9 ? 'disabled' : ''}>${icon('plus')}أضف صبّة</button>
+      <label class="field notes"><span>ملاحظاتك على الوصفة والكوب</span><textarea data-field="note" rows="3" placeholder="الإيحاءات، تاريخ التحميص، أو ما تريد تغييره في التجربة التالية…">${esc(recipe.note)}</textarea></label>
+    </section>
+  </div><aside class="preview-column"><div id="live-preview"></div></aside></div>`;
+}
+function pourCard(p, index) {
+  return `<article class="pour-card" data-pour="${index}"><div class="pour-head"><span class="pour-index">${String(index + 1).padStart(2, '0')}</span><input aria-label="اسم الصبّة ${index + 1}" data-stage="label" value="${esc(p.label)}" /><button class="remove-pour" data-remove="${index}" aria-label="حذف الصبّة ${index + 1}" ${recipe.pours.length <= 2 ? 'disabled' : ''}>×</button></div>
+    <div class="fields four">${stageField('الماء', 'ml', p.ml, 'مل', 1, 2000)}${stageField('الحرارة', 'temp_c', p.temp_c, '°C', 40, 98)}${stageField('الانتظار بعدها', 'pause_s', p.pause_s, 'ث', 0, 255)}${stageField('التدفق', 'flow_ml_s', p.flow_ml_s, 'مل/ث', 3, 3.5, 0.1)}</div>
+    <div class="pour-extras"><label>نمط الصب<select data-stage="pattern" aria-label="نمط الصبّة ${index + 1}">${Object.entries(PATTERNS).map(([v, title]) => `<option value="${v}" ${p.pattern === v ? 'selected' : ''}>${title}</option>`).join('')}</select></label><label class="checkbox"><input type="checkbox" data-stage="agitation" ${p.agitation ? 'checked' : ''} ${p.pattern !== 'spiral' ? 'disabled' : ''} />تحريك بعد الصبّة</label></div>
+  </article>`;
+}
+function stageField(label, key, value, unit, min, max, step = 1) {
+  return `<label class="field"><span>${label}</span><span class="input-wrap"><input type="number" data-stage="${key}" value="${value}" min="${min}" max="${max}" step="${step}" inputmode="decimal" dir="ltr" /><small>${unit}</small></span></label>`;
+}
+function updateSummary() {
+  const target = document.querySelector('#live-preview'); if (!target) return;
+  const errors = validationErrors(recipe);
+  const total = totalWater(recipe);
+  const seconds = timeEstimate(recipe);
+  target.innerHTML = `<section class="preview card"><div class="preview-top"><span class="eyebrow">معاينة الوصفة</span><span class="small-pill">${recipe.kind === 'iced' ? 'على الثلج' : 'حار'}</span></div>
+    <div class="cup-art"><svg viewBox="0 0 240 170" aria-hidden="true"><ellipse cx="118" cy="147" rx="67" ry="8" fill="#dde2d7"/><path d="M157 67h15c42 0 38 52 0 52h-13" fill="none" stroke="#6b8474" stroke-width="9"/><path d="M58 65h107l-8 53c-4 22-20 32-45 32s-43-11-47-32Z" fill="#294e45"/><ellipse cx="111.5" cy="65" rx="53.5" ry="13" fill="#527566"/><ellipse cx="111.5" cy="65" rx="45" ry="8" fill="#b88f61"/><path d="M98 38c-13-13 13-16 0-29m27 29c-13-13 13-16 0-29" fill="none" stroke="#a5b29e" stroke-width="3" stroke-linecap="round"/><path d="M78 89c3 30 13 39 32 40" fill="none" stroke="#6e8a71" stroke-width="3" stroke-linecap="round"/></svg></div>
+    <h2 dir="auto">${esc(recipe.name || 'وصفتك')}</h2><p class="preview-coffee" dir="auto">${esc(recipe.coffee?.name || 'بنّك المفضّل')} ${recipe.coffee?.roaster ? '· ' + esc(recipe.coffee.roaster) : ''}</p>
+    <div class="stats"><div><strong dir="ltr">${num(recipe.dose_g)} <small>g</small></strong><span>البن</span></div><div><strong dir="ltr">${num(total)} <small>ml</small></strong><span>ماء التحضير</span></div><div><strong dir="ltr">1:${num(total / recipe.dose_g)}</strong><span>النسبة</span></div></div>
+    ${recipe.ice_g ? `<div class="ice-note">ثلج في وعاء التقديم: <bdi>${num(recipe.ice_g)} غ</bdi> · يضاف يدويًا</div>` : ''}
+    <div class="timeline-heading"><span>${recipe.pours.length} صبّات</span><span dir="ltr">${Math.floor(seconds / 60) || 0}:${String(Math.round(seconds % 60) || 0).padStart(2, '0')}</span></div>
+    <div class="mini-timeline">${recipe.pours.map((p, i) => `<div class="timeline-row"><i>${i + 1}</i><div><span class="timeline-name">${esc(p.label)}</span><div class="water-track"><span style="width:${Math.max(1, Math.min(100, p.ml / Math.max(total, 1) * 100))}%"></span></div></div><bdi>${num(p.ml)} مل</bdi></div>`).join('')}</div>
+    <p class="small-note">الوقت يشمل الصب والانتظار فقط، دون الطحن وتصريف الماء النهائي. الناتج في الكوب أقل من ماء التحضير.</p>
+    ${errors.length ? `<div class="validation" role="alert">${errors.map(esc).join('<br>')}</div>` : ''}
+    <button class="primary full" data-action="save" ${errors.length ? 'disabled' : ''}>${icon('save')}احفظ في مكتبتي</button>${activeId ? '<button class="text-button full" data-action="save-copy">احفظ نسخة جديدة</button>' : ''}<button class="secondary full" data-action="download-json" ${errors.length ? 'disabled' : ''}>${icon('download')}نزّل ملف الوصفة</button><button class="text-button full" data-action="transfer">خيارات النقل إلى التطبيق ${icon('arrow')}</button>
+    <p class="compat-note">الملف يُفتح في مِزاج. النقل إلى تطبيق xBloom الرسمي له مسار منفصل.</p></section>`;
+}
+function libraryView() {
+  return `<section class="hero"><div><span class="eyebrow">تجارب تستحق الرجوع إليها</span><h1>مكتبتك، ومِزاجك<span>.</span></h1><p>هذه الوصفات محفوظة في هذا المتصفح. شارك ملفًا أو رابطًا لنقلها بين أفراد الأسرة.</p></div><button class="primary" data-action="import">${icon('upload')}استيراد ملف</button></section>
+    ${library.length ? `<div class="library-grid">${library.map(item => `<article class="card library-card"><span class="small-pill">${item.recipe.kind === 'iced' ? 'على الثلج' : 'حار'}</span><h2 dir="auto">${esc(item.recipe.name)}</h2><p dir="auto">${esc(item.recipe.coffee?.name || 'وصفة مخصّصة')}</p><div class="library-stats"><bdi>${item.recipe.dose_g} غ</bdi><span>·</span><bdi>${totalWater(item.recipe)} مل</bdi><span>·</span><bdi>${item.recipe.pours.length} صبّات</bdi></div><p class="small-note">${esc(item.recipe.note.slice(0, 120) || 'أضف ملاحظاتك بعد التجربة.')}</p><div class="library-actions"><button class="primary" data-open="${esc(item.id)}">افتح وعدّل</button><button class="icon-button" data-export="${esc(item.id)}" aria-label="تنزيل ${esc(item.recipe.name)}">${icon('download')}</button><button class="text-button" data-delete="${esc(item.id)}">حذف</button></div></article>`).join('')}</div>` : `<section class="card empty-state">${icon('library')}<h2>أول وصفة تبدأ من هنا</h2><p>احفظ وصفتك الحالية، أو استورد ملفًا أرسله أحد أفراد الأسرة.</p><button class="primary" data-action="create">صمّم وصفتك الأولى ${icon('arrow')}</button></section>`}`;
+}
+function transferView() {
+  const freshLink = publishedLink && publishedRecipe === JSON.stringify(recipe);
+  return `<section class="hero"><div><span class="eyebrow">من المتصفح إلى ركن القهوة</span><h1>احفظها. شاركها. حضّرها<span>.</span></h1><p>صمّم من الحاسب أو الجوال، واحتفظ بوصفة يمكنك الرجوع إليها.</p></div></section>
+  <div class="transfer-grid"><section class="card"><div class="section-heading"><span class="feature-icon">${icon('download')}</span><div><h2>ملفك معك</h2><p>تنزيل مباشر إلى جهازك، أو مشاركة مع الأسرة.</p></div></div><div class="export-recipe"><strong dir="auto">${esc(recipe.name)}</strong><span><bdi>${recipe.dose_g} غ</bdi> · <bdi>${totalWater(recipe)} مل</bdi> · ${recipe.pours.length} صبّات</span></div><div class="export-buttons"><button class="primary" data-action="download-json">${icon('download')}تنزيل JSON</button><button class="secondary" data-action="share-file">${icon('share')}مشاركة الملف</button><button class="secondary" data-action="download-yaml">تنزيل YAML</button><button class="secondary" data-action="download-text">نسخة مقروءة</button></div><p class="field-hint">ملفا JSON وYAML يعيدان فتح الوصفة في مِزاج. لم يُتحقق من استيرادهما مباشرة في تطبيق xBloom الرسمي.</p><hr/><h3>رابط لأفراد الأسرة</h3><p>يفتح إعدادات هذه الوصفة في الموقع على الجهاز الآخر، دون حساب أو مزامنة مكتبتك.</p><button class="secondary" data-action="share-link">${icon('link')}نسخ رابط الوصفة</button>${location.hostname === '127.0.0.1' || location.hostname === 'localhost' ? '<p class="small-note">الرابط المحلي للمعاينة على هذا الحاسب فقط. مشاركة الروابط بين الجوالات تعمل بعد نشر الموقع.</p>' : ''}</section>
+  <section class="card official-card"><span class="small-pill">تطبيق الشركة الرسمي</span><h2 dir="ltr">xBloom Coffee</h2><p>المسار الموثّق من الشركة يعتمد على روابط مشاركة الوصفات. لإنشاء رابط لوصفة جديدة نحتاج حفظها في خدمة xBloom عبر وسيط الربط.</p><ol class="transfer-steps"><li>أنشئ الوصفة وراجع المقادير والصبّات.</li><li>أنشئ رابط xBloom بعد إعداد وسيط الربط.</li><li>افتح الرابط في التطبيق الرسمي واحفظ الوصفة.</li><li>اتصل بالماكينة من التطبيق وابدأ التحضير.</li></ol>
+    <details class="bridge-settings"><summary>إعداد وسيط الربط التجريبي</summary><p class="small-note">خدمة منفصلة عن GitHub Pages. بيانات حساب xBloom تبقى في إعدادات الخدمة؛ رمز الأسرة يُستخدم لهذه الجلسة فقط.</p><label class="field"><span>عنوان الخدمة</span><input id="bridge-url" type="url" dir="ltr" placeholder="https://your-service.example" value="${esc(localStorage.getItem('mizaj.bridge.url') ?? '')}" /></label><label class="field"><span>رمز الوصول للأسرة</span><input id="bridge-key" type="password" autocomplete="off" placeholder="الرمز الذي عيّنته للخدمة" /></label><button class="primary full" data-action="publish" ${publishBusy ? 'disabled' : ''}>${publishBusy ? 'جارٍ إنشاء الرابط…' : 'احفظ في xBloom وأنشئ الرابط'}</button><p class="small-note">هذا الربط يعتمد على واجهة غير رسمية ويحتاج اختبارًا بحسابك. لا يُشغّل الماكينة. الوصفة ستُحفظ في حساب خدمة الربط وقد تصبح متاحة لمن لديه رابطها.</p></details>
+    ${freshLink ? `<a class="primary full official-link" href="${esc(publishedLink)}" target="_blank" rel="noopener">افتح رابط الوصفة في xBloom ${icon('arrow')}</a>` : ''}
+    <a class="help-link" href="https://tbdxsupport.zendesk.com/hc/en-us/articles/27093783794843-How-do-I-save-recipes-shared-by-others-in-the-app" target="_blank" rel="noopener">شرح الشركة لحفظ الوصفات المشتركة ↗</a>
+  </section></div>`;
+}
+
+function reallocate(total) {
+  const volumes = allocateWater(total, recipe.pours.length, recipe.dose_g);
+  recipe.pours.forEach((p, i) => { p.ml = volumes[i]; });
+  syncTotals(recipe);
+}
+document.addEventListener('input', event => {
+  const target = event.target;
+  const stage = target.dataset.stage;
+  const key = target.dataset.field;
+  if (!stage && !key) return;
+  if (stage) {
+    const pour = recipe.pours[Number(target.closest('[data-pour]').dataset.pour)];
+    pour[stage] = target.type === 'checkbox' ? target.checked : target.type === 'number' ? target.valueAsNumber : target.value;
+    syncTotals(recipe);
+  } else if (key === 'water_ml' || key === 'ratio') {
+    const total = key === 'water_ml' ? target.valueAsNumber : Math.round(target.valueAsNumber * recipe.dose_g);
+    try { reallocate(total); } catch { target.setCustomValidity('أدخل كمية ماء صحيحة وكافية للصبات.'); target.reportValidity(); return; }
+    target.setCustomValidity('');
+    const other = document.querySelector(`[data-field="${key === 'water_ml' ? 'ratio' : 'water_ml'}"]`);
+    if (other) other.value = key === 'water_ml' ? Number(recipe.ratio.toFixed(2)) : recipe.water_ml;
+  } else if (key === 'rpm') recipe.pours.forEach(p => { p.rpm = target.valueAsNumber; });
+  else if (key.startsWith('coffee.')) { recipe.coffee ??= {}; recipe.coffee[key.split('.')[1]] = target.value; }
+  else recipe[key] = target.type === 'number' ? target.valueAsNumber : target.value;
+  if (key === 'dose_g') { syncTotals(recipe); document.querySelector('[data-field="ratio"]').value = Number(recipe.ratio.toFixed(2)); }
+  if (key === 'dripper' || stage === 'pattern') {
+    if (stage && target.value !== 'spiral') recipe.pours[Number(target.closest('[data-pour]').dataset.pour)].agitation = false;
+    shell();
+  } else updateSummary();
+  persist();
+});
+
+document.addEventListener('click', async event => {
+  const target = event.target.closest('button, a[data-action]'); if (!target) return;
+  if (target.dataset.action) event.preventDefault();
+  try {
+    if (target.dataset.profile) { selectedProfile = target.dataset.profile; shell(); return; }
+    if (target.dataset.kind) { recipe.kind = target.dataset.kind; recipe.ice_g = recipe.kind === 'iced' ? Math.round(recipe.dose_g * 7) : 0; persist(); shell(); return; }
+    if (target.dataset.remove !== undefined) { recipe.pours.splice(Number(target.dataset.remove), 1); syncTotals(recipe); persist(); shell(); return; }
+    if (target.dataset.open) { const item = library.find(r => r.id === target.dataset.open); recipe = structuredClone(item.recipe); activeId = item.id; view = 'create'; persist(); shell(); scrollTo({ top: 0 }); return; }
+    if (target.dataset.export) { await exportRecipe(library.find(r => r.id === target.dataset.export).recipe); toast('بدأ تنزيل ملف الوصفة.'); return; }
+    if (target.dataset.delete) { library = library.filter(r => r.id !== target.dataset.delete); saveLibrary(library); if (activeId === target.dataset.delete) activeId = null; shell(); toast('حُذفت الوصفة من مكتبة هذا المتصفح.'); return; }
+    const action = target.dataset.action;
+    if (['create', 'library', 'transfer'].includes(action)) { view = action; shell(); scrollTo({ top: 0 }); return; }
+    if (action === 'import') { document.querySelector('#recipe-file').click(); return; }
+    if (action === 'generate') {
+      assertRecipe(recipe);
+      const fresh = generateRecipe({ ...recipe, profile: selectedProfile, roast: recipe.coffee?.roast, coffee_name: recipe.coffee?.name, roaster: recipe.coffee?.roaster, origin: recipe.coffee?.origin, process: recipe.coffee?.process, no_grind: recipe.grind === 0 });
+      recipe = fresh; persist(); shell(); toast('وُلّدت صبّات أولية. عدّلها بعد تجربة الكوب.');
+    } else if (action === 'add-pour') {
+      if (recipe.pours.length >= 9) return;
+      recipe.pours.push({ ...recipe.pours.at(-1), label: `الصبّة ${recipe.pours.length + 1}`, ml: 30, pause_s: 0 }); syncTotals(recipe); persist(); shell();
+    } else if (action === 'save' || action === 'save-copy') {
+      assertRecipe(recipe);
+      const item = { id: action === 'save-copy' ? crypto.randomUUID() : (activeId ?? crypto.randomUUID()), savedAt: new Date().toISOString(), recipe: structuredClone(recipe) };
+      const next = [item, ...library.filter(r => r.id !== item.id)]; saveLibrary(next); library = next; activeId = item.id; updateSummary(); toast('حُفظت الوصفة في مكتبة هذا الجهاز.');
+    } else if (action?.startsWith('download-')) {
+      await exportRecipe(recipe, action.split('-')[1]); toast('بدأ تنزيل ملف الوصفة.');
+    } else if (action === 'share-file') {
+      await exportRecipe(recipe, 'json', true); toast('اكتملت مشاركة الملف أو بدأ تنزيله.');
+    } else if (action === 'share-link') {
+      const link = createRecipeLink(recipe, location.href);
+      try { await navigator.clipboard.writeText(link); toast('نُسخ رابط الوصفة.'); }
+      catch { document.querySelector('#recipe-link-value').value = link; document.querySelector('#link-dialog').showModal(); }
+    } else if (action === 'publish') await publishRecipe();
+  } catch (error) { if (error.name !== 'AbortError') toast(error.message || 'تعذّرت العملية. حاول مجددًا.'); }
+});
+
+document.addEventListener('change', async event => {
+  if (event.target.id !== 'recipe-file') return;
+  const file = event.target.files?.[0]; if (!file) return;
+  try {
+    if (file.size > 250000) throw new Error('الملف أكبر من 250 كيلوبايت. اختر ملف وصفة أصغر.');
+    recipe = parseRecipeFile(await file.text(), file.name); activeId = null; view = 'create'; persist(); shell(); scrollTo({ top: 0 }); toast('فُتحت الوصفة. راجعها واحفظها في مكتبتك.');
+  } catch (error) { toast(error.message); event.target.value = ''; }
+});
+
+async function publishRecipe() {
+  if (publishBusy) return;
+  assertRecipe(recipe);
+  const rawUrl = document.querySelector('#bridge-url').value.trim();
+  const key = document.querySelector('#bridge-key').value;
+  let endpoint;
+  try { endpoint = new URL(rawUrl); } catch { throw new Error('أدخل عنوان خدمة الربط التي أعددتها أولًا.'); }
+  if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(endpoint.hostname))) throw new Error('خدمة الربط تحتاج رابط HTTPS.');
+  if (!key) throw new Error('أدخل رمز الوصول إلى خدمة الأسرة.');
+  localStorage.setItem('mizaj.bridge.url', endpoint.origin);
+  const payload = structuredClone(recipe);
+  publishBusy = true; const button = document.querySelector('[data-action="publish"]'); button.disabled = true; button.textContent = 'جارٍ حفظ الوصفة وإنشاء الرابط…';
+  try {
+    const response = await fetch(new URL('/api/publish', endpoint), { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify({ recipe: payload }), signal: AbortSignal.timeout(45000), credentials: 'omit', redirect: 'error' });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message ?? 'تعذّر إنشاء الرابط. راجع خدمة الربط.');
+    const link = new URL(result.shareUrl);
+    if (link.protocol !== 'https:' || link.hostname !== 'share-h5.xbloom.com' || !link.searchParams.get('id')) throw new Error('الخدمة لم تُعد رابط xBloom صالحًا. راجع التطبيق قبل إعادة المحاولة.');
+    publishedLink = link.href; publishedRecipe = JSON.stringify(payload); shell(); toast('أُنشئ رابط الوصفة. افتحه في التطبيق الرسمي وراجع الإعدادات.');
+  } finally { publishBusy = false; if (document.contains(button)) { button.disabled = false; button.textContent = 'احفظ في xBloom وأنشئ الرابط'; } }
+}
+
+try {
+  const shared = recipeFromHash(location.hash);
+  if (shared) { recipe = shared; persist(); history.replaceState(null, '', location.pathname + location.search); setTimeout(() => toast('فُتحت الوصفة المشتركة. راجعها قبل حفظها أو نقلها.'), 200); }
+} catch { setTimeout(() => toast('رابط الوصفة غير صحيح. لم يتغير آخر حفظ.'), 200); }
+shell();
