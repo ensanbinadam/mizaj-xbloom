@@ -29,7 +29,7 @@ let recipe = loadDraft() ?? generateRecipe();
 let library = loadLibrary();
 let view = 'create';
 let selectedProfile = 'balanced';
-const catalogFilters = { query: '', brand: 'all', roast: 'all', preGround: false };
+const catalogFilters = { query: '', brand: 'all', roast: 'all', category: 'all', preGround: false };
 let activeId = null;
 let toastTimer;
 let publishBusy = false;
@@ -134,11 +134,12 @@ function libraryView() {
 }
 function catalogView() {
   const brands = [...new Map(COFFEE_CATALOG.map(item => [item.brandEn, item.brand])).entries()];
-  return `<section class="hero"><div><span class="eyebrow">مذاقات حول العالم</span><h1>اختر أسلوب كوبك<span>.</span></h1><p>ابدأ بوصفة مستوحاة من قهوة تعرفها، ثم عدّلها لبنّك وذوقك.</p></div><span class="catalog-total">${COFFEE_CATALOG.length} وصفات مقترحة</span></section>
+  return `<section class="hero"><div><span class="eyebrow">قهوة سعودية وعالمية</span><h1>اختر أسلوب كوبك<span>.</span></h1><p>ابدأ بوصفة منزلية مجرّبة أو اقتراح مستوحى من قهوة تعرفها، ثم عدّلها لبنّك.</p></div><span class="catalog-total">${COFFEE_CATALOG.length} وصفات</span></section>
     <aside class="catalog-note"><span class="catalog-note-icon">${icon('cup')}</span><div><h2>إلهام للمذاق، بوصفات من مِزاج</h2><p>هذه اقتراحات تقطير مستقلة، وليست وصفات الشركات أو ضمانًا لمطابقة المقهى. الإيحاءات تصف البن المرجعي وليست نكهات مضافة. يمكنك استخدام بنّك المنزلي، والنتيجة تتغيّر حسب البن والتحميص.</p></div></aside>
+    <div class="catalog-categories" role="group" aria-label="نوع الوصفات">${[['all', 'كل الوصفات'], ['saudi', 'قهوة سعودية'], ['world', 'قهوة عالمية']].map(([value, label]) => `<button class="${catalogFilters.category === value ? 'selected' : ''}" data-catalog-category="${value}" aria-pressed="${catalogFilters.category === value}">${label}</button>`).join('')}</div>
     <section class="card catalog-toolbar" aria-label="البحث في المكتبة العالمية">
       <label class="field catalog-search"><span>ابحث عن قهوة أو مذاق</span><input type="search" data-catalog-filter="query" value="${esc(catalogFilters.query)}" placeholder="دانكن، كراميل، Starbucks…" dir="auto" /></label>
-      <label class="field"><span>العلامة</span><select data-catalog-filter="brand"><option value="all">كل العلامات</option>${brands.map(([value, label]) => `<option value="${esc(value)}" ${catalogFilters.brand === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+      <label class="field"><span>العلامة أو الأسلوب</span><select data-catalog-filter="brand"><option value="all">كل العلامات والأساليب</option>${brands.map(([value, label]) => `<option value="${esc(value)}" ${catalogFilters.brand === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
       <label class="field"><span>التحميص</span><select data-catalog-filter="roast"><option value="all">كل درجات التحميص</option>${Object.entries(ROAST_LABELS).map(([value, label]) => `<option value="${value}" ${catalogFilters.roast === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
       <label class="field"><span>البن الذي ستستخدمه</span><select data-catalog-filter="preGround"><option value="false" ${!catalogFilters.preGround ? 'selected' : ''}>حبوب كاملة</option><option value="true" ${catalogFilters.preGround ? 'selected' : ''}>مطحون للتقطير</option></select></label>
       <p class="catalog-grind-hint" id="catalog-grind-hint">${catalogGrindHint()}</p>
@@ -154,11 +155,11 @@ function catalogCards() {
   if (!items.length) return `<section class="card empty-state">${icon('cup')}<h2>لم نجد وصفة بهذه الخيارات</h2><p>جرّب اسمًا آخر أو اعرض المكتبة كاملة.</p><button class="primary" data-action="reset-catalog">عرض كل الوصفات</button></section>`;
   return `<div class="catalog-grid">${items.map(item => {
     const water = item.volumes.reduce((sum, ml) => sum + ml, 0);
-    return `<article class="card catalog-card roast-${item.roast}"><div class="catalog-card-top"><span class="catalog-brand">${esc(item.brand)} <bdi>${esc(item.brandEn)}</bdi></span><span class="small-pill">تحميص ${ROAST_LABELS[item.roast]}</span></div>
-      <span class="catalog-inspiration">مستوحاة من</span><h2>${esc(item.title)}</h2><p class="catalog-product" dir="ltr">${esc(item.product)}</p>
+    return `<article class="card catalog-card roast-${item.roast}"><div class="catalog-card-top"><span class="catalog-brand">${esc(item.brand)} <bdi>${esc(item.brandEn)}</bdi></span><span class="small-pill">${item.category === 'saudi' ? 'إعداد ' : 'تحميص '}${ROAST_LABELS[item.roast]}</span></div>
+      <span class="catalog-inspiration">${item.category === 'saudi' ? 'تجربة منزلية ناجحة' : 'مستوحاة من'}</span><h2>${esc(item.title)}</h2><p class="catalog-product" dir="auto">${esc(item.product)}</p>
       <div class="catalog-tags">${item.tags.map(tag => `<span>${esc(tag)}</span>`).join('')}</div><p class="catalog-description">${esc(item.description)}</p>
       <dl class="catalog-stats"><div><dt>البن</dt><dd><bdi>15 غ</bdi></dd></div><div><dt>ماء التحضير</dt><dd><bdi>${water} مل</bdi></dd></div><div><dt>الحرارة</dt><dd><bdi>${Math.min(...item.temperatures)}–${Math.max(...item.temperatures)} °C</bdi></dd></div></dl>
-      <div class="catalog-card-actions"><button class="primary" data-catalog-open="${item.id}" aria-label="افتح وصفة ${esc(item.brand)} ${esc(item.product)}">افتح الوصفة ${icon('arrow')}</button><a href="${esc(item.source)}" target="_blank" rel="noopener noreferrer" class="catalog-source">وصف البن من الشركة ${icon('link')}</a></div>
+      <div class="catalog-card-actions"><button class="primary" data-catalog-open="${item.id}" aria-label="${item.recipeName ? `افتح وصفة ${esc(item.recipeName)}` : `افتح وصفة ${esc(item.brand)} ${esc(item.product)}`}">افتح الوصفة ${icon('arrow')}</button>${item.source ? `<a href="${esc(item.source)}" target="_blank" rel="noopener noreferrer" class="catalog-source">وصف البن من الشركة ${icon('link')}</a>` : '<p class="catalog-origin">نفس وصفة مِزاج الأولى · بدون إضافات</p>'}</div>
     </article>`;
   }).join('')}</div>`;
 }
@@ -226,6 +227,9 @@ document.addEventListener('click', async event => {
   const target = event.target.closest('button, a[data-action]'); if (!target) return;
   if (target.dataset.action) event.preventDefault();
   try {
+    if (target.dataset.catalogCategory) {
+      Object.assign(catalogFilters, { category: target.dataset.catalogCategory, query: '', brand: 'all', roast: 'all' }); shell(); return;
+    }
     if (target.dataset.catalogOpen) {
       recipe = recipeFromCatalog(target.dataset.catalogOpen, catalogFilters);
       activeId = null; selectedProfile = 'balanced'; view = 'create'; persist(); shell(); scrollTo({ top: 0 });
@@ -239,7 +243,7 @@ document.addEventListener('click', async event => {
     if (target.dataset.delete) { library = library.filter(r => r.id !== target.dataset.delete); saveLibrary(library); if (activeId === target.dataset.delete) activeId = null; shell(); toast('حُذفت الوصفة من مكتبة هذا المتصفح.'); return; }
     const action = target.dataset.action;
     if (['create', 'catalog', 'library', 'transfer'].includes(action)) { if (action === 'transfer') await refreshPublishReceipt(); view = action; shell(); scrollTo({ top: 0 }); return; }
-    if (action === 'reset-catalog') { Object.assign(catalogFilters, { query: '', brand: 'all', roast: 'all' }); shell(); return; }
+    if (action === 'reset-catalog') { Object.assign(catalogFilters, { query: '', brand: 'all', roast: 'all', category: 'all' }); shell(); return; }
     if (action === 'import') { document.querySelector('#recipe-file').click(); return; }
     if (action === 'generate') {
       assertRecipe(recipe);

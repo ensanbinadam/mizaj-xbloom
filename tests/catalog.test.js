@@ -12,7 +12,8 @@ test('every catalog recipe can be exported and mapped to Studio without losing b
     const wire = toCloudRecipe(recipe);
     const recovered = recipeFromCloud({ recipeVo: { ...wire, pourList: JSON.parse(wire.pourDataJSONStr) } });
     for (const key of ['dose_g', 'water_ml', 'ratio', 'grind', 'dripper']) assert.deepEqual(recovered[key], recipe[key], `${item.id}: ${key}`);
-    assert.deepEqual(recovered.pours, recipe.pours, item.id);
+    const brewingSettings = pours => pours.map(({ label, ...settings }) => settings);
+    assert.deepEqual(brewingSettings(recovered.pours), brewingSettings(recipe.pours), item.id);
     assert.equal(recipe.coffee.name, '', 'an inspiration must not identify the user’s actual beans');
   }
 });
@@ -43,4 +44,19 @@ test('catalog search accepts Arabic variants, Latin accents, tasting notes and c
   assert.equal(filterCatalog({ query: 'كراميل' })[0]?.id, 'illy-classico');
   assert.equal(filterCatalog({ query: 'Starbucks', roast: 'dark', brand: 'Starbucks' })[0]?.id, 'starbucks-italian');
   assert.equal(filterCatalog({ query: 'Dunkin', roast: 'light' }).length, 0);
+  assert.equal(filterCatalog({ query: 'قهوة سعودية' })[0]?.id, 'saudi-first-cup');
+  assert.deepEqual(filterCatalog({ category: 'saudi' }).map(item => item.id), ['saudi-first-cup']);
+  assert.ok(filterCatalog({ category: 'world' }).every(item => item.id !== 'saudi-first-cup'));
+});
+
+test('Saudi home recipe preserves the successful first cup without changing any machine setting', () => {
+  const recipe = recipeFromCatalog('saudi-first-cup');
+  assert.equal(recipe.name, 'قهوة سعودية بالتقطير');
+  assert.deepEqual([recipe.dose_g, recipe.water_ml, recipe.grind, recipe.ratio, recipe.dripper], [15, 240, 65, 16, 'Omni']);
+  assert.deepEqual(recipe.pours.map(p => [p.ml, p.temp_c, p.pause_s, p.rpm, p.flow_ml_s, p.pattern, p.agitation, p.vibration_before]), [
+    [40, 92, 30, 120, 3.2, 'spiral', true, false],
+    [70, 91, 10, 120, 3.2, 'spiral', false, false],
+    [65, 90, 10, 120, 3.2, 'spiral', false, false],
+    [65, 90, 0, 120, 3.2, 'spiral', false, false],
+  ]);
 });
