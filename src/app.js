@@ -6,6 +6,7 @@ import { createRecipeLink, recipeFromHash } from './links.js';
 import { BrowserCloudClient } from './xbloom-browser.js';
 import { RecipePublisher } from './xbloom-publisher.js';
 import { cloudErrors, recipeFromCloud, validateShareUrl } from './xbloom-schema.js';
+import { COFFEE_CATALOG, ROAST_LABELS, filterCatalog, recipeFromCatalog } from './catalog.js';
 
 const icons = {
   cup: '<path d="M4 8h13v7a6.5 6.5 0 0 1-13 0V8Z"/><path d="M17 9h2a3 3 0 0 1 0 6h-2M7 3v2m4-2v2m4-2v2"/>',
@@ -28,6 +29,7 @@ let recipe = loadDraft() ?? generateRecipe();
 let library = loadLibrary();
 let view = 'create';
 let selectedProfile = 'balanced';
+const catalogFilters = { query: '', brand: 'all', roast: 'all', preGround: false };
 let activeId = null;
 let toastTimer;
 let publishBusy = false;
@@ -67,12 +69,12 @@ function shell() {
     <aside class="rail">
       <a class="brand" href="#" data-action="create"><span class="brand-icon">${icon('cup')}</span><span>مِزاج<small>MIZAJ STUDIO</small></span></a>
       <div class="rail-caption">مساحتك لتحضير القهوة</div>
-      <nav aria-label="التنقل الرئيسي">${[['create', 'edit', 'صمّم وصفتك'], ['library', 'library', 'مكتبتي'], ['transfer', 'share', 'الإرسال إلى xBloom']].map(([id, image, label]) => `<button class="nav-item ${view === id ? 'active' : ''}" data-action="${id}" ${view === id ? 'aria-current="page"' : ''}>${icon(image)}<span>${label}</span>${id === 'library' ? `<small>${library.length}</small>` : ''}</button>`).join('')}</nav>
-      <div class="rail-bottom"><span class="tiny-label">مصمّم لوصفات</span><strong dir="ltr">xBloom Studio</strong><p>موقع مستقل · يعمل من متصفحك</p><span class="version">الإصدار 0.2</span></div>
+      <nav aria-label="التنقل الرئيسي">${[['create', 'edit', 'صمّم وصفتك'], ['catalog', 'cup', 'المكتبة العالمية'], ['library', 'library', 'مكتبتي'], ['transfer', 'share', 'الإرسال إلى xBloom']].map(([id, image, label]) => `<button class="nav-item ${view === id ? 'active' : ''}" data-action="${id}" ${view === id ? 'aria-current="page"' : ''}>${icon(image)}<span>${label}</span>${id === 'library' ? `<small>${library.length}</small>` : ''}</button>`).join('')}</nav>
+      <div class="rail-bottom"><span class="tiny-label">مصمّم لوصفات</span><strong dir="ltr">xBloom Studio</strong><p>موقع مستقل · يعمل من متصفحك</p><span class="version">الإصدار 0.3</span></div>
     </aside>
     <main>
-      <header class="topbar"><span>${view === 'create' ? 'الوصفات / وصفة مخصّصة' : view === 'library' ? 'وصفاتك المحفوظة' : 'وصفة واحدة، على كل أجهزتك'}</span><span class="device-tag"><i></i><bdi>xBloom Studio · Twilight</bdi></span></header>
-      <div class="page-content">${view === 'create' ? composer() : view === 'library' ? libraryView() : transferView()}</div>
+      <header class="topbar"><span>${{ create: 'الوصفات / وصفة مخصّصة', catalog: 'الوصفات / المكتبة العالمية', library: 'وصفاتك المحفوظة', transfer: 'وصفة واحدة، على كل أجهزتك' }[view]}</span><span class="device-tag"><i></i><bdi>xBloom Studio · Twilight</bdi></span></header>
+      <div class="page-content">${view === 'create' ? composer() : view === 'catalog' ? catalogView() : view === 'library' ? libraryView() : transferView()}</div>
       <footer class="footer">مِزاج مساحة لتجربة الوصفات. الاقتراحات نقطة بداية وتحتاج ضبطًا حسب البن ونتيجة الكوب.</footer>
     </main></div>
     <input id="recipe-file" type="file" accept=".json,.yaml,.yml,application/json,text/yaml" hidden />
@@ -130,6 +132,41 @@ function libraryView() {
   return `<section class="hero"><div><span class="eyebrow">تجارب تستحق الرجوع إليها</span><h1>مكتبتك، ومِزاجك<span>.</span></h1><p>هذه الوصفات محفوظة في هذا المتصفح. شارك ملفًا أو رابطًا لنقلها بين أفراد الأسرة.</p></div><button class="primary" data-action="import">${icon('upload')}استيراد ملف</button></section>
     ${library.length ? `<div class="library-grid">${library.map(item => `<article class="card library-card"><span class="small-pill">${item.recipe.kind === 'iced' ? 'على الثلج' : 'حار'}</span><h2 dir="auto">${esc(item.recipe.name)}</h2><p dir="auto">${esc(item.recipe.coffee?.name || 'وصفة مخصّصة')}</p><div class="library-stats"><bdi>${item.recipe.dose_g} غ</bdi><span>·</span><bdi>${totalWater(item.recipe)} مل</bdi><span>·</span><bdi>${item.recipe.pours.length} صبّات</bdi></div><p class="small-note">${esc(item.recipe.note.slice(0, 120) || 'أضف ملاحظاتك بعد التجربة.')}</p><div class="library-actions"><button class="primary" data-open="${esc(item.id)}">افتح وعدّل</button><button class="icon-button" data-export="${esc(item.id)}" aria-label="تنزيل ${esc(item.recipe.name)}">${icon('download')}</button><button class="text-button" data-delete="${esc(item.id)}">حذف</button></div></article>`).join('')}</div>` : `<section class="card empty-state">${icon('library')}<h2>أول وصفة تبدأ من هنا</h2><p>احفظ وصفتك الحالية، أو استورد ملفًا أرسله أحد أفراد الأسرة.</p><button class="primary" data-action="create">صمّم وصفتك الأولى ${icon('arrow')}</button></section>`}`;
 }
+function catalogView() {
+  const brands = [...new Map(COFFEE_CATALOG.map(item => [item.brandEn, item.brand])).entries()];
+  return `<section class="hero"><div><span class="eyebrow">مذاقات حول العالم</span><h1>اختر أسلوب كوبك<span>.</span></h1><p>ابدأ بوصفة مستوحاة من قهوة تعرفها، ثم عدّلها لبنّك وذوقك.</p></div><span class="catalog-total">${COFFEE_CATALOG.length} وصفات مقترحة</span></section>
+    <aside class="catalog-note"><span class="catalog-note-icon">${icon('cup')}</span><div><h2>إلهام للمذاق، بوصفات من مِزاج</h2><p>هذه اقتراحات تقطير مستقلة، وليست وصفات الشركات أو ضمانًا لمطابقة المقهى. الإيحاءات تصف البن المرجعي وليست نكهات مضافة. يمكنك استخدام بنّك المنزلي، والنتيجة تتغيّر حسب البن والتحميص.</p></div></aside>
+    <section class="card catalog-toolbar" aria-label="البحث في المكتبة العالمية">
+      <label class="field catalog-search"><span>ابحث عن قهوة أو مذاق</span><input type="search" data-catalog-filter="query" value="${esc(catalogFilters.query)}" placeholder="دانكن، كراميل، Starbucks…" dir="auto" /></label>
+      <label class="field"><span>العلامة</span><select data-catalog-filter="brand"><option value="all">كل العلامات</option>${brands.map(([value, label]) => `<option value="${esc(value)}" ${catalogFilters.brand === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+      <label class="field"><span>التحميص</span><select data-catalog-filter="roast"><option value="all">كل درجات التحميص</option>${Object.entries(ROAST_LABELS).map(([value, label]) => `<option value="${value}" ${catalogFilters.roast === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+      <label class="field"><span>البن الذي ستستخدمه</span><select data-catalog-filter="preGround"><option value="false" ${!catalogFilters.preGround ? 'selected' : ''}>حبوب كاملة</option><option value="true" ${catalogFilters.preGround ? 'selected' : ''}>مطحون للتقطير</option></select></label>
+      <p class="catalog-grind-hint" id="catalog-grind-hint">${catalogGrindHint()}</p>
+    </section>
+    <div class="catalog-results-heading"><span id="catalog-count" role="status" aria-live="polite">${filterCatalog(catalogFilters).length} من ${COFFEE_CATALOG.length} وصفات</span><button class="text-button" data-action="reset-catalog">مسح البحث والتصفية</button></div>
+    <div id="catalog-results">${catalogCards()}</div>`;
+}
+function catalogGrindHint() {
+  return catalogFilters.preGround ? 'سيفتح الاقتراح مع تعطيل المطحنة. ضع البن المطحون المناسب للتقطير في الفلتر.' : 'سيفتح الاقتراح مع درجة طحن مقترحة. يمكنك تعديلها قبل الإرسال.';
+}
+function catalogCards() {
+  const items = filterCatalog(catalogFilters);
+  if (!items.length) return `<section class="card empty-state">${icon('cup')}<h2>لم نجد وصفة بهذه الخيارات</h2><p>جرّب اسمًا آخر أو اعرض المكتبة كاملة.</p><button class="primary" data-action="reset-catalog">عرض كل الوصفات</button></section>`;
+  return `<div class="catalog-grid">${items.map(item => {
+    const water = item.volumes.reduce((sum, ml) => sum + ml, 0);
+    return `<article class="card catalog-card roast-${item.roast}"><div class="catalog-card-top"><span class="catalog-brand">${esc(item.brand)} <bdi>${esc(item.brandEn)}</bdi></span><span class="small-pill">تحميص ${ROAST_LABELS[item.roast]}</span></div>
+      <span class="catalog-inspiration">مستوحاة من</span><h2>${esc(item.title)}</h2><p class="catalog-product" dir="ltr">${esc(item.product)}</p>
+      <div class="catalog-tags">${item.tags.map(tag => `<span>${esc(tag)}</span>`).join('')}</div><p class="catalog-description">${esc(item.description)}</p>
+      <dl class="catalog-stats"><div><dt>البن</dt><dd><bdi>15 غ</bdi></dd></div><div><dt>ماء التحضير</dt><dd><bdi>${water} مل</bdi></dd></div><div><dt>الحرارة</dt><dd><bdi>${Math.min(...item.temperatures)}–${Math.max(...item.temperatures)} °C</bdi></dd></div></dl>
+      <div class="catalog-card-actions"><button class="primary" data-catalog-open="${item.id}" aria-label="افتح وصفة ${esc(item.brand)} ${esc(item.product)}">افتح الوصفة ${icon('arrow')}</button><a href="${esc(item.source)}" target="_blank" rel="noopener noreferrer" class="catalog-source">وصف البن من الشركة ${icon('link')}</a></div>
+    </article>`;
+  }).join('')}</div>`;
+}
+function updateCatalogResults() {
+  document.querySelector('#catalog-results').innerHTML = catalogCards();
+  document.querySelector('#catalog-count').textContent = `${filterCatalog(catalogFilters).length} من ${COFFEE_CATALOG.length} وصفات`;
+  document.querySelector('#catalog-grind-hint').textContent = catalogGrindHint();
+}
 function transferView() {
   const freshLink = validateShareUrl(publishedLink) && publishedRecipe === JSON.stringify(recipe);
   const errors = cloudErrors(recipe);
@@ -156,6 +193,11 @@ function reallocate(total) {
 }
 document.addEventListener('input', event => {
   const target = event.target;
+  const catalogKey = target.dataset.catalogFilter;
+  if (catalogKey && Object.hasOwn(catalogFilters, catalogKey)) {
+    catalogFilters[catalogKey] = catalogKey === 'preGround' ? target.value === 'true' : target.value;
+    updateCatalogResults(); return;
+  }
   const stage = target.dataset.stage;
   const key = target.dataset.field;
   if (!stage && !key) return;
@@ -184,6 +226,11 @@ document.addEventListener('click', async event => {
   const target = event.target.closest('button, a[data-action]'); if (!target) return;
   if (target.dataset.action) event.preventDefault();
   try {
+    if (target.dataset.catalogOpen) {
+      recipe = recipeFromCatalog(target.dataset.catalogOpen, catalogFilters);
+      activeId = null; selectedProfile = 'balanced'; view = 'create'; persist(); shell(); scrollTo({ top: 0 });
+      toast('فُتحت الوصفة المقترحة. راجع نوع البن والطحن، ثم احفظها في xBloom.'); return;
+    }
     if (target.dataset.profile) { selectedProfile = target.dataset.profile; shell(); return; }
     if (target.dataset.kind) { recipe.kind = target.dataset.kind; recipe.ice_g = recipe.kind === 'iced' ? Math.round(recipe.dose_g * 7) : 0; persist(); shell(); return; }
     if (target.dataset.remove !== undefined) { recipe.pours.splice(Number(target.dataset.remove), 1); syncTotals(recipe); persist(); shell(); return; }
@@ -191,7 +238,8 @@ document.addEventListener('click', async event => {
     if (target.dataset.export) { await exportRecipe(library.find(r => r.id === target.dataset.export).recipe); toast('بدأ تنزيل ملف الوصفة.'); return; }
     if (target.dataset.delete) { library = library.filter(r => r.id !== target.dataset.delete); saveLibrary(library); if (activeId === target.dataset.delete) activeId = null; shell(); toast('حُذفت الوصفة من مكتبة هذا المتصفح.'); return; }
     const action = target.dataset.action;
-    if (['create', 'library', 'transfer'].includes(action)) { if (action === 'transfer') await refreshPublishReceipt(); view = action; shell(); scrollTo({ top: 0 }); return; }
+    if (['create', 'catalog', 'library', 'transfer'].includes(action)) { if (action === 'transfer') await refreshPublishReceipt(); view = action; shell(); scrollTo({ top: 0 }); return; }
+    if (action === 'reset-catalog') { Object.assign(catalogFilters, { query: '', brand: 'all', roast: 'all' }); shell(); return; }
     if (action === 'import') { document.querySelector('#recipe-file').click(); return; }
     if (action === 'generate') {
       assertRecipe(recipe);
@@ -297,6 +345,7 @@ async function importXBloom(url) {
 }
 
 try {
+  if (location.hash === '#catalog') view = 'catalog';
   const shared = recipeFromHash(location.hash);
   if (shared) { recipe = shared; persist(); history.replaceState(null, '', location.pathname + location.search); setTimeout(() => toast('فُتحت الوصفة المشتركة. راجعها قبل حفظها أو نقلها.'), 200); }
 } catch { setTimeout(() => toast('رابط الوصفة غير صحيح. لم يتغير آخر حفظ.'), 200); }
