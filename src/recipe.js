@@ -45,6 +45,7 @@ export function generateRecipe(options = {}) {
       temp_c: Math.max(40, temp - (i === count - 1 ? 1 : 0)),
       pattern: 'spiral',
       agitation: i === 0,
+      vibration_before: false,
       pause_s: i === 0 ? 35 : (i === count - 1 ? 0 : 10),
       rpm: 90,
       flow_ml_s: profile.flow,
@@ -72,6 +73,7 @@ export function validationErrors(recipe) {
     if (!integerIn(p.temp_c, 40, 98)) errors.push(prefix + 'الحرارة من 40 إلى 98 درجة.');
     if (!Object.hasOwn(PATTERNS, p.pattern)) errors.push(prefix + 'نمط الصب غير معروف.');
     if (typeof p.agitation !== 'boolean') errors.push(prefix + 'إعداد التحريك غير صحيح.');
+    if (p.vibration_before !== undefined && typeof p.vibration_before !== 'boolean') errors.push(prefix + 'إعداد التحريك قبل الصبّة غير صحيح.');
     if (p.agitation && p.pattern !== 'spiral') errors.push(prefix + 'التحريك متاح مع الصب الحلزوني في هذه النسخة.');
     if (!integerIn(p.pause_s, 0, 255)) errors.push(prefix + 'الانتظار من 0 إلى 255 ثانية.');
     if (!integerIn(p.rpm, 60, 120) || p.rpm % 10 !== 0) errors.push(prefix + 'سرعة المطحنة من 60 إلى 120 بدورات من 10.');
@@ -107,6 +109,7 @@ export function normalizeImport(raw) {
     pours: Array.isArray(raw?.pours) ? raw.pours.map((p, i) => ({
       label: String(p?.label ?? `الصبّة ${i + 1}`).slice(0, 100), ml: p?.ml, temp_c: p?.temp_c,
       pattern: p?.pattern ?? 'spiral', agitation: p?.agitation ?? false, pause_s: p?.pause_s ?? 0,
+      vibration_before: p?.vibration_before ?? false,
       rpm: p?.rpm ?? 90, flow_ml_s: p?.flow_ml_s ?? 3.2,
     })) : raw?.pours,
   };

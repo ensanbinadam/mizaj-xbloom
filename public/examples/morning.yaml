@@ -19,6 +19,7 @@ pours:
     pattern: spiral
     agitation: true
     pause_s: 35
+    vibration_before: false
     rpm: 90
     flow_ml_s: 3.2
   - label: الصبّة 2
@@ -27,6 +28,7 @@ pours:
     pattern: spiral
     agitation: false
     pause_s: 10
+    vibration_before: false
     rpm: 90
     flow_ml_s: 3.2
   - label: الصبّة 3
@@ -35,6 +37,7 @@ pours:
     pattern: spiral
     agitation: false
     pause_s: 10
+    vibration_before: false
     rpm: 90
     flow_ml_s: 3.2
   - label: الصبّة 4
@@ -43,6 +46,7 @@ pours:
     pattern: spiral
     agitation: false
     pause_s: 0
+    vibration_before: false
     rpm: 90
     flow_ml_s: 3.2
 ratio: 16

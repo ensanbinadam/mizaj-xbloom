@@ -3,6 +3,9 @@ import { generateRecipe, PROFILES, PATTERNS, totalWater, timeEstimate, syncTotal
 import { exportRecipe, parseRecipeFile } from './files.js';
 import { loadDraft, saveDraft, loadLibrary, saveLibrary } from './storage.js';
 import { createRecipeLink, recipeFromHash } from './links.js';
+import { BrowserCloudClient } from './xbloom-browser.js';
+import { RecipePublisher } from './xbloom-publisher.js';
+import { cloudErrors, recipeFromCloud, validateShareUrl } from './xbloom-schema.js';
 
 const icons = {
   cup: '<path d="M4 8h13v7a6.5 6.5 0 0 1-13 0V8Z"/><path d="M17 9h2a3 3 0 0 1 0 6h-2M7 3v2m4-2v2m4-2v2"/>',
@@ -30,6 +33,15 @@ let toastTimer;
 let publishBusy = false;
 let publishedLink = '';
 let publishedRecipe = '';
+let accountBusy = false;
+let importBusy = false;
+let accountEmail = '';
+let accountMessage = '';
+let publishMessage = '';
+let needsRecovery = false;
+const xbloom = new BrowserCloudClient();
+const publisher = new RecipePublisher(xbloom);
+const EXAMPLE_LINK = 'https://share-h5.xbloom.com/?id=yt6qpBQfZwsB0100lMbbkQ%3D%3D';
 
 function toast(message) {
   const target = document.querySelector('#toast');
@@ -55,8 +67,8 @@ function shell() {
     <aside class="rail">
       <a class="brand" href="#" data-action="create"><span class="brand-icon">${icon('cup')}</span><span>مِزاج<small>MIZAJ STUDIO</small></span></a>
       <div class="rail-caption">مساحتك لتحضير القهوة</div>
-      <nav aria-label="التنقل الرئيسي">${[['create', 'edit', 'صمّم وصفتك'], ['library', 'library', 'مكتبتي'], ['transfer', 'share', 'الحفظ والنقل']].map(([id, image, label]) => `<button class="nav-item ${view === id ? 'active' : ''}" data-action="${id}" ${view === id ? 'aria-current="page"' : ''}>${icon(image)}<span>${label}</span>${id === 'library' ? `<small>${library.length}</small>` : ''}</button>`).join('')}</nav>
-      <div class="rail-bottom"><span class="tiny-label">مصمّم لوصفات</span><strong dir="ltr">xBloom Studio</strong><p>موقع مستقل · يعمل من متصفحك</p><span class="version">نسخة أولية 0.1</span></div>
+      <nav aria-label="التنقل الرئيسي">${[['create', 'edit', 'صمّم وصفتك'], ['library', 'library', 'مكتبتي'], ['transfer', 'share', 'الإرسال إلى xBloom']].map(([id, image, label]) => `<button class="nav-item ${view === id ? 'active' : ''}" data-action="${id}" ${view === id ? 'aria-current="page"' : ''}>${icon(image)}<span>${label}</span>${id === 'library' ? `<small>${library.length}</small>` : ''}</button>`).join('')}</nav>
+      <div class="rail-bottom"><span class="tiny-label">مصمّم لوصفات</span><strong dir="ltr">xBloom Studio</strong><p>موقع مستقل · يعمل من متصفحك</p><span class="version">الإصدار 0.2</span></div>
     </aside>
     <main>
       <header class="topbar"><span>${view === 'create' ? 'الوصفات / وصفة مخصّصة' : view === 'library' ? 'وصفاتك المحفوظة' : 'وصفة واحدة، على كل أجهزتك'}</span><span class="device-tag"><i></i><bdi>xBloom Studio · Twilight</bdi></span></header>
@@ -91,7 +103,7 @@ function composer() {
 function pourCard(p, index) {
   return `<article class="pour-card" data-pour="${index}"><div class="pour-head"><span class="pour-index">${String(index + 1).padStart(2, '0')}</span><input aria-label="اسم الصبّة ${index + 1}" data-stage="label" value="${esc(p.label)}" /><button class="remove-pour" data-remove="${index}" aria-label="حذف الصبّة ${index + 1}" ${recipe.pours.length <= 2 ? 'disabled' : ''}>×</button></div>
     <div class="fields four">${stageField('الماء', 'ml', p.ml, 'مل', 1, 2000)}${stageField('الحرارة', 'temp_c', p.temp_c, '°C', 40, 98)}${stageField('الانتظار بعدها', 'pause_s', p.pause_s, 'ث', 0, 255)}${stageField('التدفق', 'flow_ml_s', p.flow_ml_s, 'مل/ث', 3, 3.5, 0.1)}</div>
-    <div class="pour-extras"><label>نمط الصب<select data-stage="pattern" aria-label="نمط الصبّة ${index + 1}">${Object.entries(PATTERNS).map(([v, title]) => `<option value="${v}" ${p.pattern === v ? 'selected' : ''}>${title}</option>`).join('')}</select></label><label class="checkbox"><input type="checkbox" data-stage="agitation" ${p.agitation ? 'checked' : ''} ${p.pattern !== 'spiral' ? 'disabled' : ''} />تحريك بعد الصبّة</label></div>
+    <div class="pour-extras"><label>نمط الصب<select data-stage="pattern" aria-label="نمط الصبّة ${index + 1}">${Object.entries(PATTERNS).map(([v, title]) => `<option value="${v}" ${p.pattern === v ? 'selected' : ''}>${title}</option>`).join('')}</select></label><label class="checkbox"><input type="checkbox" data-stage="vibration_before" ${p.vibration_before ? 'checked' : ''} />تحريك قبل الصبّة</label><label class="checkbox"><input type="checkbox" data-stage="agitation" ${p.agitation ? 'checked' : ''} ${p.pattern !== 'spiral' ? 'disabled' : ''} />تحريك بعد الصبّة</label></div>
   </article>`;
 }
 function stageField(label, key, value, unit, min, max, step = 1) {
@@ -111,22 +123,29 @@ function updateSummary() {
     <div class="mini-timeline">${recipe.pours.map((p, i) => `<div class="timeline-row"><i>${i + 1}</i><div><span class="timeline-name">${esc(p.label)}</span><div class="water-track"><span style="width:${Math.max(1, Math.min(100, p.ml / Math.max(total, 1) * 100))}%"></span></div></div><bdi>${num(p.ml)} مل</bdi></div>`).join('')}</div>
     <p class="small-note">الوقت يشمل الصب والانتظار فقط، دون الطحن وتصريف الماء النهائي. الناتج في الكوب أقل من ماء التحضير.</p>
     ${errors.length ? `<div class="validation" role="alert">${errors.map(esc).join('<br>')}</div>` : ''}
-    <button class="primary full" data-action="save" ${errors.length ? 'disabled' : ''}>${icon('save')}احفظ في مكتبتي</button>${activeId ? '<button class="text-button full" data-action="save-copy">احفظ نسخة جديدة</button>' : ''}<button class="secondary full" data-action="download-json" ${errors.length ? 'disabled' : ''}>${icon('download')}نزّل ملف الوصفة</button><button class="text-button full" data-action="transfer">خيارات النقل إلى التطبيق ${icon('arrow')}</button>
-    <p class="compat-note">الملف يُفتح في مِزاج. النقل إلى تطبيق xBloom الرسمي له مسار منفصل.</p></section>`;
+    <button class="primary full" data-action="transfer" ${errors.length ? 'disabled' : ''}>${icon('share')}حفظ في تطبيق xBloom</button><button class="secondary full" data-action="save" ${errors.length ? 'disabled' : ''}>${icon('save')}احفظ في مكتبتي</button>${activeId ? '<button class="text-button full" data-action="save-copy">احفظ نسخة جديدة</button>' : ''}<button class="text-button full" data-action="download-json" ${errors.length ? 'disabled' : ''}>${icon('download')}نزّل نسخة للملف</button>
+    <p class="compat-note">سجّل الدخول بحساب xBloom لحفظ الوصفة فيه، ثم حضّرها من التطبيق الرسمي.</p></section>`;
 }
 function libraryView() {
   return `<section class="hero"><div><span class="eyebrow">تجارب تستحق الرجوع إليها</span><h1>مكتبتك، ومِزاجك<span>.</span></h1><p>هذه الوصفات محفوظة في هذا المتصفح. شارك ملفًا أو رابطًا لنقلها بين أفراد الأسرة.</p></div><button class="primary" data-action="import">${icon('upload')}استيراد ملف</button></section>
     ${library.length ? `<div class="library-grid">${library.map(item => `<article class="card library-card"><span class="small-pill">${item.recipe.kind === 'iced' ? 'على الثلج' : 'حار'}</span><h2 dir="auto">${esc(item.recipe.name)}</h2><p dir="auto">${esc(item.recipe.coffee?.name || 'وصفة مخصّصة')}</p><div class="library-stats"><bdi>${item.recipe.dose_g} غ</bdi><span>·</span><bdi>${totalWater(item.recipe)} مل</bdi><span>·</span><bdi>${item.recipe.pours.length} صبّات</bdi></div><p class="small-note">${esc(item.recipe.note.slice(0, 120) || 'أضف ملاحظاتك بعد التجربة.')}</p><div class="library-actions"><button class="primary" data-open="${esc(item.id)}">افتح وعدّل</button><button class="icon-button" data-export="${esc(item.id)}" aria-label="تنزيل ${esc(item.recipe.name)}">${icon('download')}</button><button class="text-button" data-delete="${esc(item.id)}">حذف</button></div></article>`).join('')}</div>` : `<section class="card empty-state">${icon('library')}<h2>أول وصفة تبدأ من هنا</h2><p>احفظ وصفتك الحالية، أو استورد ملفًا أرسله أحد أفراد الأسرة.</p><button class="primary" data-action="create">صمّم وصفتك الأولى ${icon('arrow')}</button></section>`}`;
 }
 function transferView() {
-  const freshLink = publishedLink && publishedRecipe === JSON.stringify(recipe);
-  return `<section class="hero"><div><span class="eyebrow">من المتصفح إلى ركن القهوة</span><h1>احفظها. شاركها. حضّرها<span>.</span></h1><p>صمّم من الحاسب أو الجوال، واحتفظ بوصفة يمكنك الرجوع إليها.</p></div></section>
-  <div class="transfer-grid"><section class="card"><div class="section-heading"><span class="feature-icon">${icon('download')}</span><div><h2>ملفك معك</h2><p>تنزيل مباشر إلى جهازك، أو مشاركة مع الأسرة.</p></div></div><div class="export-recipe"><strong dir="auto">${esc(recipe.name)}</strong><span><bdi>${recipe.dose_g} غ</bdi> · <bdi>${totalWater(recipe)} مل</bdi> · ${recipe.pours.length} صبّات</span></div><div class="export-buttons"><button class="primary" data-action="download-json">${icon('download')}تنزيل JSON</button><button class="secondary" data-action="share-file">${icon('share')}مشاركة الملف</button><button class="secondary" data-action="download-yaml">تنزيل YAML</button><button class="secondary" data-action="download-text">نسخة مقروءة</button></div><p class="field-hint">ملفا JSON وYAML يعيدان فتح الوصفة في مِزاج. لم يُتحقق من استيرادهما مباشرة في تطبيق xBloom الرسمي.</p><hr/><h3>رابط لأفراد الأسرة</h3><p>يفتح إعدادات هذه الوصفة في الموقع على الجهاز الآخر، دون حساب أو مزامنة مكتبتك.</p><button class="secondary" data-action="share-link">${icon('link')}نسخ رابط الوصفة</button>${location.hostname === '127.0.0.1' || location.hostname === 'localhost' ? '<p class="small-note">الرابط المحلي للمعاينة على هذا الحاسب فقط. مشاركة الروابط بين الجوالات تعمل بعد نشر الموقع.</p>' : ''}</section>
-  <section class="card official-card"><span class="small-pill">تطبيق الشركة الرسمي</span><h2 dir="ltr">xBloom Coffee</h2><p>المسار الموثّق من الشركة يعتمد على روابط مشاركة الوصفات. لإنشاء رابط لوصفة جديدة نحتاج حفظها في خدمة xBloom عبر وسيط الربط.</p><ol class="transfer-steps"><li>أنشئ الوصفة وراجع المقادير والصبّات.</li><li>أنشئ رابط xBloom بعد إعداد وسيط الربط.</li><li>افتح الرابط في التطبيق الرسمي واحفظ الوصفة.</li><li>اتصل بالماكينة من التطبيق وابدأ التحضير.</li></ol>
-    <details class="bridge-settings"><summary>إعداد وسيط الربط التجريبي</summary><p class="small-note">خدمة منفصلة عن GitHub Pages. بيانات حساب xBloom تبقى في إعدادات الخدمة؛ رمز الأسرة يُستخدم لهذه الجلسة فقط.</p><label class="field"><span>عنوان الخدمة</span><input id="bridge-url" type="url" dir="ltr" placeholder="https://your-service.example" value="${esc(localStorage.getItem('mizaj.bridge.url') ?? '')}" /></label><label class="field"><span>رمز الوصول للأسرة</span><input id="bridge-key" type="password" autocomplete="off" placeholder="الرمز الذي عيّنته للخدمة" /></label><button class="primary full" data-action="publish" ${publishBusy ? 'disabled' : ''}>${publishBusy ? 'جارٍ إنشاء الرابط…' : 'احفظ في xBloom وأنشئ الرابط'}</button><p class="small-note">هذا الربط يعتمد على واجهة غير رسمية ويحتاج اختبارًا بحسابك. لا يُشغّل الماكينة. الوصفة ستُحفظ في حساب خدمة الربط وقد تصبح متاحة لمن لديه رابطها.</p></details>
-    ${freshLink ? `<a class="primary full official-link" href="${esc(publishedLink)}" target="_blank" rel="noopener">افتح رابط الوصفة في xBloom ${icon('arrow')}</a>` : ''}
-    <a class="help-link" href="https://tbdxsupport.zendesk.com/hc/en-us/articles/27093783794843-How-do-I-save-recipes-shared-by-others-in-the-app" target="_blank" rel="noopener">شرح الشركة لحفظ الوصفات المشتركة ↗</a>
-  </section></div>`;
+  const freshLink = validateShareUrl(publishedLink) && publishedRecipe === JSON.stringify(recipe);
+  const errors = cloudErrors(recipe);
+  return `<section class="hero"><div><span class="eyebrow">من وصفتك إلى التطبيق الرسمي</span><h1>احفظ في xBloom، وحضّر<span>.</span></h1><p>استخدم حسابك نفسه في التطبيق. الحفظ يتم مباشرة من المتصفح إلى xBloom.</p></div></section>
+  <div class="transfer-grid"><section class="card official-card"><span class="small-pill">تطبيق الشركة الرسمي</span><h2 dir="ltr">xBloom Coffee</h2>
+    <div class="export-recipe"><strong dir="auto">${esc(recipe.name)}</strong><span><bdi>${recipe.dose_g} غ</bdi> · <bdi>${totalWater(recipe)} مل</bdi> · ${recipe.pours.length} صبّات</span></div>
+    ${xbloom.isAuthenticated() ? `<div class="connected-account"><div><strong>متصل بحساب xBloom</strong><span dir="ltr">${esc(accountEmail)}</span></div><button class="text-button" data-action="logout" ${publishBusy ? 'disabled' : ''}>خروج</button></div>` : `<form id="xbloom-login"><h3>اربط حسابك مرة لهذه الجلسة</h3><p class="account-note">أدخل بريد وكلمة مرور حساب تطبيق xBloom الرسمي. يُرسلان مباشرة إلى خدمة الشركة، ولا يُحفظان في الموقع.</p><label class="field"><span>بريد حساب xBloom</span><input name="email" type="email" required autocomplete="username" dir="ltr" placeholder="name@example.com" value="${esc(accountEmail)}" ${accountBusy ? 'disabled' : ''} /></label><label class="field"><span>كلمة مرور xBloom</span><input name="password" type="password" required autocomplete="current-password" ${accountBusy ? 'disabled' : ''} /></label><button class="primary full" type="submit" ${accountBusy ? 'disabled' : ''}>${accountBusy ? 'جارٍ الدخول…' : 'تسجيل الدخول إلى xBloom'}</button><p class="account-note">الجلسة تبقى في ذاكرة الصفحة حتى تغلقها أو تسجّل الخروج. الربط مستقل وغير رسمي من xBloom.</p></form>`}
+    ${accountMessage ? `<p class="inline-message" role="status">${esc(accountMessage)}</p>` : ''}
+    ${errors.length ? `<div class="validation" role="alert">${errors.map(esc).join('<br>')}<br><button class="text-button" data-action="create">عدّل الوصفة</button></div>` : ''}
+    ${xbloom.isAuthenticated() ? `<button class="primary full" data-action="publish" ${publishBusy || errors.length || needsRecovery ? 'disabled' : ''}>${publishBusy ? 'جارٍ الحفظ والتحقق…' : 'احفظ هذه الوصفة في xBloom'}</button>` : ''}
+    ${needsRecovery && xbloom.isAuthenticated() ? `<button class="secondary full" data-action="recover-publish" ${publishBusy ? 'disabled' : ''}>فحص نتيجة الحفظ — دون إنشاء نسخة</button>` : ''}
+    ${publishMessage ? `<p class="inline-message ${freshLink ? 'success-message' : ''}" role="status">${esc(publishMessage)}</p>` : ''}
+    ${freshLink ? `<a class="primary full official-link" href="${esc(publishedLink)}" target="_blank" rel="noopener">افتح الوصفة في xBloom</a><button class="secondary full" data-action="copy-official-link">نسخ رابط xBloom للأسرة</button><p class="account-note">ستجدها في وصفات حسابك داخل التطبيق أيضًا. إذا فتح الرابط في المتصفح، اختر منه فتح تطبيق xBloom.</p>` : ''}
+    <p class="account-note">زر الحفظ يضيف الوصفة إلى حسابك ويتحقق من تفاصيلها. التحضير والاتصال بالماكينة يتمان من التطبيق الرسمي. الثلج يضاف يدويًا؛ الملاحظات وبيانات البن تبقى في ملف مِزاج.</p>
+    <details class="public-import"><summary>افتح وصفة من رابط xBloom</summary><label class="field"><span>رابط مشاركة xBloom</span><input id="xbloom-import-url" type="url" dir="ltr" placeholder="https://share-h5.xbloom.com/?id=…" /></label><button class="secondary full" data-action="import-xbloom" ${importBusy ? 'disabled' : ''}>${importBusy ? 'جارٍ الاستيراد…' : 'استيراد الوصفة من xBloom'}</button><button class="text-button full" data-action="import-example" ${importBusy ? 'disabled' : ''}>جرّب وصفة Light Roast الرسمية</button><p class="account-note">قراءة الرابط لا تحتاج تسجيل دخول، ولا تُنشئ وصفة في الحساب.</p></details>
+  </section><section class="card"><div class="section-heading"><span class="feature-icon">${icon('download')}</span><div><h2>نسخة للرجوع والمشاركة</h2><p>ملف مِزاج يحتفظ بالتفاصيل والملاحظات.</p></div></div><div class="export-buttons"><button class="secondary" data-action="download-json">${icon('download')}تنزيل JSON</button><button class="secondary" data-action="share-file">${icon('share')}مشاركة ملف مِزاج</button><button class="secondary" data-action="download-yaml">تنزيل YAML</button><button class="secondary" data-action="download-text">نسخة مقروءة</button></div><p class="field-hint">هذه الملفات لإعادة فتح الوصفة في مِزاج. استخدم الحفظ بالحساب أو رابط xBloom لنقلها إلى التطبيق الرسمي.</p><hr/><h3>رابط الوصفة داخل مِزاج</h3><p>يفتح إعدادات الوصفة لأفراد الأسرة للتعديل والحفظ في حساباتهم.</p><button class="secondary full" data-action="share-link">${icon('link')}نسخ رابط مِزاج</button><button class="secondary full" data-action="import">${icon('upload')}فتح ملف وصفة محفوظ</button><a class="help-link" href="https://tbdxsupport.zendesk.com/hc/en-us/articles/27093783794843-How-do-I-save-recipes-shared-by-others-in-the-app" target="_blank" rel="noopener">شرح الشركة لحفظ الوصفات المشتركة</a></section></div>`;
 }
 
 function reallocate(total) {
@@ -171,7 +190,7 @@ document.addEventListener('click', async event => {
     if (target.dataset.export) { await exportRecipe(library.find(r => r.id === target.dataset.export).recipe); toast('بدأ تنزيل ملف الوصفة.'); return; }
     if (target.dataset.delete) { library = library.filter(r => r.id !== target.dataset.delete); saveLibrary(library); if (activeId === target.dataset.delete) activeId = null; shell(); toast('حُذفت الوصفة من مكتبة هذا المتصفح.'); return; }
     const action = target.dataset.action;
-    if (['create', 'library', 'transfer'].includes(action)) { view = action; shell(); scrollTo({ top: 0 }); return; }
+    if (['create', 'library', 'transfer'].includes(action)) { if (action === 'transfer') await refreshPublishReceipt(); view = action; shell(); scrollTo({ top: 0 }); return; }
     if (action === 'import') { document.querySelector('#recipe-file').click(); return; }
     if (action === 'generate') {
       assertRecipe(recipe);
@@ -193,6 +212,18 @@ document.addEventListener('click', async event => {
       try { await navigator.clipboard.writeText(link); toast('نُسخ رابط الوصفة.'); }
       catch { document.querySelector('#recipe-link-value').value = link; document.querySelector('#link-dialog').showModal(); }
     } else if (action === 'publish') await publishRecipe();
+    else if (action === 'recover-publish') await publishRecipe(true);
+    else if (action === 'logout') {
+      if (publishBusy) return;
+      xbloom.logout(); accountEmail = ''; accountMessage = 'سُجل الخروج، وانتهت جلسة الحساب في هذه الصفحة.';
+      publishedLink = ''; publishedRecipe = ''; needsRecovery = false; publishMessage = ''; shell();
+    } else if (action === 'import-xbloom' || action === 'import-example') {
+      await importXBloom(action === 'import-example' ? EXAMPLE_LINK : document.querySelector('#xbloom-import-url').value.trim());
+    } else if (action === 'copy-official-link') {
+      const url = validateShareUrl(publishedLink);
+      if (!url) throw new Error('احفظ الوصفة في xBloom للحصول على رابطها أولًا.');
+      await navigator.clipboard.writeText(url); toast('نُسخ رابط xBloom. يستطيع أفراد الأسرة فتحه في التطبيق الرسمي.');
+    }
   } catch (error) { if (error.name !== 'AbortError') toast(error.message || 'تعذّرت العملية. حاول مجددًا.'); }
 });
 
@@ -205,26 +236,63 @@ document.addEventListener('change', async event => {
   } catch (error) { toast(error.message); event.target.value = ''; }
 });
 
-async function publishRecipe() {
+async function refreshPublishReceipt() {
+  if (publishBusy) return;
+  const status = await publisher.status(recipe);
+  needsRecovery = !!status && status.state !== 'success';
+  if (status?.state === 'success' && validateShareUrl(status.result?.shareUrl)) {
+    publishedLink = status.result.shareUrl; publishedRecipe = JSON.stringify(recipe);
+    publishMessage = 'هذه الوصفة محفوظة في حسابك. رابطها متاح دون إنشاء نسخة أخرى.';
+  } else {
+    publishedLink = ''; publishedRecipe = '';
+    publishMessage = needsRecovery ? 'توجد محاولة حفظ لم تُحسم نتيجتها. افحص نتيجتها قبل إنشاء نسخة جديدة.' : '';
+  }
+}
+document.addEventListener('submit', async event => {
+  if (event.target.id !== 'xbloom-login') return;
+  event.preventDefault();
+  if (accountBusy) return;
+  const form = event.target;
+  const email = form.elements.email.value.trim();
+  accountEmail = email;
+  let password = form.elements.password.value;
+  form.elements.password.value = '';
+  accountBusy = true; accountMessage = '';
+  const button = form.querySelector('button[type="submit"]'); button.disabled = true; button.textContent = 'جارٍ الدخول إلى xBloom…';
+  try {
+    await xbloom.login(email, password);
+    accountEmail = email; accountMessage = 'تم الدخول. يمكنك الآن حفظ الوصفة في حساب التطبيق الرسمي.';
+    await refreshPublishReceipt();
+  } catch (error) { accountMessage = error.message; }
+  finally { password = ''; accountBusy = false; shell(); }
+});
+async function publishRecipe(recover = false) {
   if (publishBusy) return;
   assertRecipe(recipe);
-  const rawUrl = document.querySelector('#bridge-url').value.trim();
-  const key = document.querySelector('#bridge-key').value;
-  let endpoint;
-  try { endpoint = new URL(rawUrl); } catch { throw new Error('أدخل عنوان خدمة الربط التي أعددتها أولًا.'); }
-  if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(endpoint.hostname))) throw new Error('خدمة الربط تحتاج رابط HTTPS.');
-  if (!key) throw new Error('أدخل رمز الوصول إلى خدمة الأسرة.');
-  localStorage.setItem('mizaj.bridge.url', endpoint.origin);
   const payload = structuredClone(recipe);
-  publishBusy = true; const button = document.querySelector('[data-action="publish"]'); button.disabled = true; button.textContent = 'جارٍ حفظ الوصفة وإنشاء الرابط…';
+  publishBusy = true; publishMessage = recover ? 'جارٍ فحص الوصفات الموجودة في حسابك…' : 'جارٍ حفظ الوصفة والتحقق من المقادير والصبّات…'; shell();
   try {
-    const response = await fetch(new URL('/api/publish', endpoint), { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify({ recipe: payload }), signal: AbortSignal.timeout(45000), credentials: 'omit', redirect: 'error' });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.message ?? 'تعذّر إنشاء الرابط. راجع خدمة الربط.');
-    const link = new URL(result.shareUrl);
-    if (link.protocol !== 'https:' || link.hostname !== 'share-h5.xbloom.com' || !link.searchParams.get('id')) throw new Error('الخدمة لم تُعد رابط xBloom صالحًا. راجع التطبيق قبل إعادة المحاولة.');
-    publishedLink = link.href; publishedRecipe = JSON.stringify(payload); shell(); toast('أُنشئ رابط الوصفة. افتحه في التطبيق الرسمي وراجع الإعدادات.');
-  } finally { publishBusy = false; if (document.contains(button)) { button.disabled = false; button.textContent = 'احفظ في xBloom وأنشئ الرابط'; } }
+    const result = recover ? await publisher.recover(payload) : await publisher.publish(payload);
+    const url = validateShareUrl(result.shareUrl);
+    if (!url) throw new Error('لم يتوفر رابط صالح. افحص وصفات حسابك داخل التطبيق.');
+    publishedLink = url; publishedRecipe = JSON.stringify(payload); needsRecovery = false;
+    publishMessage = 'حُفظت الوصفة في حساب xBloom، وقورنت تفاصيلها بعد الحفظ. افتحها في التطبيق الرسمي للتحضير.';
+    toast('حُفظت الوصفة في xBloom وتحققنا من تفاصيلها.');
+  } catch (error) {
+    const status = await publisher.status(payload).catch(() => null);
+    needsRecovery = !!status && status.state !== 'success'; publishMessage = error.message;
+  } finally { publishBusy = false; shell(); }
+}
+async function importXBloom(url) {
+  if (importBusy) return;
+  importBusy = true;
+  const button = document.querySelector('[data-action="import-xbloom"]'); if (button) { button.disabled = true; button.textContent = 'جارٍ قراءة الوصفة من xBloom…'; }
+  try {
+    const data = await xbloom.fetchPublic(url);
+    recipe = recipeFromCloud(data); activeId = null; persist();
+    publishedLink = ''; publishedRecipe = ''; publishMessage = ''; needsRecovery = false;
+    view = 'create'; shell(); scrollTo({ top: 0 }); toast('استوردنا الوصفة مباشرة من xBloom. يمكنك تعديلها وحفظها بحسابك.');
+  } finally { importBusy = false; if (document.contains(button)) { button.disabled = false; button.textContent = 'استيراد الوصفة من xBloom'; } }
 }
 
 try {
